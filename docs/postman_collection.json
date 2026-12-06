@@ -1,0 +1,157 @@
+{
+  "info": {
+    "name": "Factory Floor Traffic & Bay Interlock API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "REST API collection for corridor interlock control, telemetry ingestion, PLC acknowledgement simulation, and immutable audit history."
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:4000/api" },
+    { "key": "junctionId", "value": "JUNCTION_A" },
+    { "key": "commandId", "value": "cmd_replace_me" }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/health"
+      }
+    },
+    {
+      "name": "List Junctions",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/junctions"
+      }
+    },
+    {
+      "name": "Get Junction Detail",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/junctions/{{junctionId}}"
+      }
+    },
+    {
+      "name": "Create Junction B",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"JUNCTION_B\",\n  \"name\": \"Junction B - West Loading Bay\"\n}"
+        },
+        "url": "{{baseUrl}}/junctions"
+      }
+    },
+    {
+      "name": "Telemetry - Truck Arrived (NORTH)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_id\": \"evt-truck-001\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"vehicle_id\": \"TRK-101\",\n  \"vehicle_type\": \"TRUCK\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"direction\": \"NORTH\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T06:00:00.000Z\"\n}"
+        },
+        "url": "{{baseUrl}}/telemetry/events"
+      }
+    },
+    {
+      "name": "Telemetry - Emergency Arrived (EAST)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_id\": \"evt-emergency-001\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"vehicle_id\": \"AMB-911\",\n  \"vehicle_type\": \"EMERGENCY\",\n  \"event_type\": \"VEHICLE_ARRIVED\",\n  \"direction\": \"EAST\",\n  \"sequence_no\": 1,\n  \"timestamp\": \"2026-12-07T06:00:05.000Z\"\n}"
+        },
+        "url": "{{baseUrl}}/telemetry/events"
+      }
+    },
+    {
+      "name": "Telemetry - Vehicle Cleared",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"event_id\": \"evt-truck-002\",\n  \"junction_id\": \"{{junctionId}}\",\n  \"vehicle_id\": \"TRK-101\",\n  \"vehicle_type\": \"TRUCK\",\n  \"event_type\": \"VEHICLE_CLEARED\",\n  \"direction\": \"NORTH\",\n  \"sequence_no\": 2,\n  \"timestamp\": \"2026-12-07T06:01:00.000Z\"\n}"
+        },
+        "url": "{{baseUrl}}/telemetry/events"
+      }
+    },
+    {
+      "name": "Operator Command - Manual Green Request",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"command\": \"MANUAL_GREEN_REQUEST\",\n  \"direction\": \"EAST\",\n  \"operator_id\": \"op-01\"\n}"
+        },
+        "url": "{{baseUrl}}/junctions/{{junctionId}}/commands"
+      }
+    },
+    {
+      "name": "Operator Command - Return To Automatic",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"command\": \"RETURN_TO_AUTOMATIC\",\n  \"operator_id\": \"op-01\"\n}"
+        },
+        "url": "{{baseUrl}}/junctions/{{junctionId}}/commands"
+      }
+    },
+    {
+      "name": "Controller Simulation - Set PLC Mode",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"mode\": \"MANUAL\"\n}"
+        },
+        "url": "{{baseUrl}}/junctions/{{junctionId}}/controller-mode"
+      }
+    },
+    {
+      "name": "Controller ACK",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"command_id\": \"{{commandId}}\",\n  \"status\": \"ACK\",\n  \"acknowledged_phase\": \"NS_GREEN\"\n}"
+        },
+        "url": "{{baseUrl}}/controller/ack"
+      }
+    },
+    {
+      "name": "Controller NACK Fault",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"command_id\": \"{{commandId}}\",\n  \"status\": \"NACK\",\n  \"reason\": \"Simulated relay interlock fault\"\n}"
+        },
+        "url": "{{baseUrl}}/controller/ack"
+      }
+    },
+    {
+      "name": "Initiate Safe ALL_RED Recovery",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/junctions/{{junctionId}}/recover"
+      }
+    },
+    {
+      "name": "Get Filtered Audit History",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/junctions/{{junctionId}}/history?direction=NORTH&limit=50"
+      }
+    }
+  ]
+}

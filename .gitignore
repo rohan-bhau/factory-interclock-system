@@ -9,5 +9,6 @@ coverage/
 *.db-journal
 *.db-shm
 *.db-wal
+*.tsbuildinfo
 .DS_Store
 *.log

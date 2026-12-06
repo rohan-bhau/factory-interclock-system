@@ -1,0 +1,274 @@
+openapi: 3.0.3
+info:
+  title: Factory Floor Traffic & Bay Interlock API
+  version: 1.0.0
+  description: >
+    Event-driven corridor interlock and PLC supervisory control API.
+    Enforces non-conflicting corridor greens, mandatory YELLOW (5s) -> ALL_RED (2s) -> GREEN
+    clearance transitions, idempotent telemetry ingestion, and desired vs. actual controller state tracking.
+servers:
+  - url: http://localhost:4000/api
+    description: Local development server
+
+paths:
+  /health:
+    get:
+      summary: Service health check
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  timestamp:
+                    type: string
+                    format: date-time
+                  junctionCount:
+                    type: integer
+
+  /junctions:
+    get:
+      summary: List all registered junctions with live queues, phase scores, and pending commands
+      responses:
+        '200':
+          description: List of junctions
+    post:
+      summary: Register a new junction dynamically
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name]
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+                  example: JUNCTION_B
+                name:
+                  type: string
+                  example: Junction B - West Loading Bay
+      responses:
+        '201':
+          description: Junction created
+        '400':
+          description: Validation error
+        '409':
+          description: Junction code already exists
+
+  /junctions/{id}:
+    get:
+      summary: Get single junction state by ID or code
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: JUNCTION_A
+      responses:
+        '200':
+          description: Junction detail view
+        '404':
+          description: Junction not found
+
+  /junctions/{id}/history:
+    get:
+      summary: Query immutable audit history for a junction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: event_type
+          in: query
+          schema:
+            type: string
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [NORTH, SOUTH, EAST, WEST]
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [AUTOMATIC, MANUAL, EMERGENCY, DEGRADED]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: Filtered audit log entries
+
+  /junctions/{id}/commands:
+    post:
+      summary: Submit an operator intent command (never raw signal writes)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command]
+              additionalProperties: false
+              properties:
+                command:
+                  type: string
+                  enum: [MANUAL_GREEN_REQUEST, RETURN_TO_AUTOMATIC]
+                direction:
+                  type: string
+                  enum: [NORTH, SOUTH, EAST, WEST]
+                operator_id:
+                  type: string
+                  example: op-42
+      responses:
+        '200':
+          description: Command accepted and queued through safety state machine
+        '400':
+          description: Validation error
+        '409':
+          description: Rejected due to active emergency, degraded state, or active transition
+
+  /junctions/{id}/recover:
+    post:
+      summary: Initiate safe ALL_RED reconciliation for a DEGRADED or OFFLINE junction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Safe ALL_RED recovery command issued
+
+  /junctions/{id}/controller-mode:
+    post:
+      summary: Configure simulated PLC controller behavior for a junction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              additionalProperties: false
+              properties:
+                mode:
+                  type: string
+                  enum: [AUTO_ACK, MANUAL, FORCE_NACK, FORCE_OFFLINE, DELAYED_ACK]
+                delay_ms:
+                  type: integer
+                  minimum: 0
+                  maximum: 30000
+      responses:
+        '200':
+          description: Controller simulation mode updated
+
+  /telemetry/events:
+    post:
+      summary: Ingest idempotent vehicle arrival or clearance telemetry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - event_id
+                - junction_id
+                - vehicle_id
+                - vehicle_type
+                - event_type
+                - direction
+                - sequence_no
+                - timestamp
+              additionalProperties: false
+              properties:
+                event_id:
+                  type: string
+                  example: evt-1001
+                junction_id:
+                  type: string
+                  example: JUNCTION_A
+                vehicle_id:
+                  type: string
+                  example: TRK-42
+                vehicle_type:
+                  type: string
+                  enum: [EMERGENCY, TRUCK, FORKLIFT, EMPLOYEE_VEHICLE]
+                event_type:
+                  type: string
+                  enum: [VEHICLE_ARRIVED, VEHICLE_CLEARED]
+                direction:
+                  type: string
+                  enum: [NORTH, SOUTH, EAST, WEST]
+                sequence_no:
+                  type: integer
+                  minimum: 1
+                timestamp:
+                  type: string
+                  format: date-time
+      responses:
+        '202':
+          description: Event accepted
+        '200':
+          description: Event deduplicated, out-of-order, or rejected cleanly
+        '400':
+          description: Malformed payload
+
+  /controller/ack:
+    post:
+      summary: Submit PLC controller acknowledgement or fault signal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command_id, status]
+              additionalProperties: false
+              properties:
+                command_id:
+                  type: string
+                status:
+                  type: string
+                  enum: [ACK, NACK, OFFLINE, DELAYED_ACK]
+                acknowledged_phase:
+                  type: string
+                  enum: [ALL_RED, NS_GREEN, NS_YELLOW, EW_GREEN, EW_YELLOW]
+                delay_ms:
+                  type: integer
+                  minimum: 0
+                  maximum: 30000
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Acknowledgement evaluated (applied, degraded, stale, or duplicate)
+        '404':
+          description: Command ID not found
