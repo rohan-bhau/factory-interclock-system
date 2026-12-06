@@ -1,0 +1,122 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Junction {
+  id                    String   @id @default(cuid())
+  code                  String   @unique
+  name                  String
+  mode                  String   @default("AUTOMATIC")
+  desiredPhase          String   @default("ALL_RED")
+  actualPhase           String   @default("ALL_RED")
+  desiredSignals        String
+  actualSignals         String
+  controllerStatus      String   @default("ONLINE")
+  transitionStage       String   @default("IDLE")
+  transitionTargetPhase String?
+  transitionStartedAt   DateTime?
+  transitionDeadlineAt  DateTime?
+  phaseStartedAt        DateTime @default(now())
+  manualTargetPhase     String?
+  manualExpiresAt       DateTime?
+  emergencyDirection    String?
+  pendingCommandId      String?
+  degradedReason        String?
+  version               Int      @default(1)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  activeVehicles     ActiveVehicle[]
+  telemetryEvents    TelemetryEvent[]
+  vehicleSequences   VehicleSequence[]
+  controllerCommands ControllerCommand[]
+  auditLogs          AuditLog[]
+}
+
+model ActiveVehicle {
+  id          String   @id @default(cuid())
+  junctionId  String
+  vehicleId   String
+  vehicleType String
+  direction   String
+  arrivedAt   DateTime
+  createdAt   DateTime @default(now())
+
+  junction Junction @relation(fields: [junctionId], references: [id], onDelete: Cascade)
+
+  @@unique([junctionId, vehicleId])
+  @@index([junctionId, direction])
+}
+
+model TelemetryEvent {
+  id               String   @id @default(cuid())
+  eventId          String   @unique
+  junctionId       String
+  vehicleId        String
+  vehicleType      String
+  eventType        String
+  direction        String
+  sequenceNo       Int
+  eventTimestamp   DateTime
+  processingStatus String
+  rejectionReason  String?
+  createdAt        DateTime @default(now())
+
+  junction Junction @relation(fields: [junctionId], references: [id], onDelete: Cascade)
+
+  @@index([junctionId, createdAt])
+}
+
+model VehicleSequence {
+  id             String   @id @default(cuid())
+  junctionId     String
+  vehicleId      String
+  lastSequenceNo Int
+  updatedAt      DateTime @updatedAt
+
+  junction Junction @relation(fields: [junctionId], references: [id], onDelete: Cascade)
+
+  @@unique([junctionId, vehicleId])
+}
+
+model ControllerCommand {
+  id                String    @id @default(cuid())
+  commandId         String    @unique
+  junctionId        String
+  targetPhase       String
+  desiredSignals    String
+  status            String    @default("PENDING")
+  acknowledgedPhase String?
+  failureReason     String?
+  sentAt            DateTime  @default(now())
+  timeoutAt         DateTime
+  ackedAt           DateTime?
+
+  junction Junction @relation(fields: [junctionId], references: [id], onDelete: Cascade)
+
+  @@index([junctionId, sentAt])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  junctionId String
+  eventType  String
+  direction  String?
+  vehicleId  String?
+  mode       String
+  result     String
+  details    String
+  createdAt  DateTime @default(now())
+
+  junction Junction @relation(fields: [junctionId], references: [id], onDelete: Cascade)
+
+  @@index([junctionId, createdAt])
+  @@index([junctionId, eventType])
+  @@index([junctionId, direction])
+  @@index([junctionId, mode])
+}
