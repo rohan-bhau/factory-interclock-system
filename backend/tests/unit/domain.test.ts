@@ -203,7 +203,7 @@ describe('Deterministic scheduler', () => {
 });
 
 describe('State machine transitions and controller acknowledgements', () => {
-  it('plans full GREEN -> YELLOW (5s) -> ALL_RED (2s) -> GREEN sequence', () => {
+  it('plans full GREEN -> YELLOW (5s on ACK) -> ALL_RED (2s on ACK) -> GREEN sequence', () => {
     const t0 = new Date('2026-12-07T00:00:00.000Z');
     const stateNs = makeState({ actualPhase: 'NS_GREEN', desiredPhase: 'NS_GREEN' });
 
@@ -213,48 +213,86 @@ describe('State machine transitions and controller acknowledgements', () => {
 
     expect(toYellow.nextDesiredPhase).toBe('NS_YELLOW');
     expect(toYellow.nextTransitionStage).toBe('YELLOW');
-    expect(toYellow.transitionDeadlineAt?.getTime()).toBe(t0.getTime() + 5000);
+    // Clearance deadline must NOT start before controller ACK confirms YELLOW.
+    expect(toYellow.transitionDeadlineAt).toBeNull();
+
+    // Simulate a 1200ms delayed ACK for NS_YELLOW.
+    const tYellowAck = new Date(t0.getTime() + 1200);
+    const yellowAckEval = evaluateControllerAck(
+      makeState({
+        actualPhase: 'NS_GREEN',
+        desiredPhase: 'NS_YELLOW',
+        transitionStage: 'YELLOW',
+        transitionTargetPhase: 'EW_GREEN',
+        pendingCommandId: 'cmd-y',
+      }),
+      { commandId: 'cmd-y', targetPhase: 'NS_YELLOW', status: 'PENDING' },
+      { commandId: 'cmd-y', status: 'ACK', acknowledgedPhase: 'NS_YELLOW' },
+      tYellowAck,
+      TIMING,
+    );
+    expect(yellowAckEval.kind).toBe('APPLIED_ACK');
+    if (yellowAckEval.kind !== 'APPLIED_ACK') return;
+    expect(yellowAckEval.clearanceDeadline?.getTime()).toBe(tYellowAck.getTime() + 5000);
 
     const stateYellow = makeState({
       actualPhase: 'NS_YELLOW',
       desiredPhase: 'NS_YELLOW',
       transitionStage: 'YELLOW',
       transitionTargetPhase: 'EW_GREEN',
-      transitionStartedAt: t0,
-      transitionDeadlineAt: toYellow.transitionDeadlineAt,
+      transitionStartedAt: tYellowAck,
+      transitionDeadlineAt: yellowAckEval.clearanceDeadline,
     });
 
-    // 4999ms: must not advance early
+    // 4999ms after ACK: must not advance early.
     expect(
-      planDeadlineAdvance(stateYellow, new Date(t0.getTime() + 4999), TIMING).kind,
+      planDeadlineAdvance(stateYellow, new Date(tYellowAck.getTime() + 4999), TIMING).kind,
     ).toBe('NOOP');
 
-    // 5000ms: transitions to ALL_RED for 2000ms
-    const tYellowEnd = new Date(t0.getTime() + 5000);
+    // 5000ms after ACK: transitions to ALL_RED; deadline waits for ALL_RED ACK.
+    const tYellowEnd = new Date(tYellowAck.getTime() + 5000);
     const toAllRed = planDeadlineAdvance(stateYellow, tYellowEnd, TIMING);
     expect(toAllRed.kind).toBe('ISSUE_COMMAND');
     if (toAllRed.kind !== 'ISSUE_COMMAND') return;
 
     expect(toAllRed.nextDesiredPhase).toBe('ALL_RED');
     expect(toAllRed.nextTransitionStage).toBe('ALL_RED');
-    expect(toAllRed.transitionDeadlineAt?.getTime()).toBe(tYellowEnd.getTime() + 2000);
+    expect(toAllRed.transitionDeadlineAt).toBeNull();
+
+    const tAllRedAck = new Date(tYellowEnd.getTime() + 800);
+    const allRedAckEval = evaluateControllerAck(
+      makeState({
+        actualPhase: 'NS_YELLOW',
+        desiredPhase: 'ALL_RED',
+        transitionStage: 'ALL_RED',
+        transitionTargetPhase: 'EW_GREEN',
+        pendingCommandId: 'cmd-ar',
+      }),
+      { commandId: 'cmd-ar', targetPhase: 'ALL_RED', status: 'PENDING' },
+      { commandId: 'cmd-ar', status: 'ACK', acknowledgedPhase: 'ALL_RED' },
+      tAllRedAck,
+      TIMING,
+    );
+    expect(allRedAckEval.kind).toBe('APPLIED_ACK');
+    if (allRedAckEval.kind !== 'APPLIED_ACK') return;
+    expect(allRedAckEval.clearanceDeadline?.getTime()).toBe(tAllRedAck.getTime() + 2000);
 
     const stateAllRed = makeState({
       actualPhase: 'ALL_RED',
       desiredPhase: 'ALL_RED',
       transitionStage: 'ALL_RED',
       transitionTargetPhase: 'EW_GREEN',
-      transitionStartedAt: tYellowEnd,
-      transitionDeadlineAt: toAllRed.transitionDeadlineAt,
+      transitionStartedAt: tAllRedAck,
+      transitionDeadlineAt: allRedAckEval.clearanceDeadline,
     });
 
-    // 1999ms into ALL_RED: must not advance early
+    // 1999ms after ALL_RED ACK: must not advance early.
     expect(
-      planDeadlineAdvance(stateAllRed, new Date(tYellowEnd.getTime() + 1999), TIMING).kind,
+      planDeadlineAdvance(stateAllRed, new Date(tAllRedAck.getTime() + 1999), TIMING).kind,
     ).toBe('NOOP');
 
-    // 2000ms into ALL_RED: issues EW_GREEN
-    const tAllRedEnd = new Date(tYellowEnd.getTime() + 2000);
+    // 2000ms after ALL_RED ACK: issues EW_GREEN.
+    const tAllRedEnd = new Date(tAllRedAck.getTime() + 2000);
     const toEwGreen = planDeadlineAdvance(stateAllRed, tAllRedEnd, TIMING);
     expect(toEwGreen.kind).toBe('ISSUE_COMMAND');
     if (toEwGreen.kind !== 'ISSUE_COMMAND') return;

@@ -12,11 +12,17 @@ import { InterlockService } from '../../src/engine/interlockService.js';
 import { JunctionActorManager } from '../../src/engine/junctionActor.js';
 import { JunctionRepository } from '../../src/persistence/junctionRepository.js';
 
+const TEMPLATE_DB_PATH = path.resolve(
+  process.cwd(),
+  'prisma',
+  'test-interlock-template.db',
+);
 const TEST_DB_PATH = path.resolve(
   process.cwd(),
   'prisma',
   'test-interlock.db',
 );
+const TEMPLATE_DB_URL = `file:${TEMPLATE_DB_PATH}`;
 const TEST_DB_URL = `file:${TEST_DB_PATH}`;
 
 let prisma: PrismaClient;
@@ -53,27 +59,26 @@ async function ackPending(junctionCode: string): Promise<string | null> {
 }
 
 beforeAll(() => {
-  if (fs.existsSync(TEST_DB_PATH)) {
-    fs.unlinkSync(TEST_DB_PATH);
+  if (fs.existsSync(TEMPLATE_DB_PATH)) {
+    fs.unlinkSync(TEMPLATE_DB_PATH);
   }
   execSync('npx prisma migrate deploy', {
     cwd: process.cwd(),
-    env: { ...process.env, DATABASE_URL: TEST_DB_URL },
+    env: { ...process.env, DATABASE_URL: TEMPLATE_DB_URL },
     stdio: 'pipe',
-  });
-  prisma = new PrismaClient({
-    datasources: { db: { url: TEST_DB_URL } },
   });
 });
 
 beforeEach(async () => {
   clockMs = new Date('2026-12-07T06:00:00.000Z').getTime();
-  await prisma.auditLog.deleteMany();
-  await prisma.controllerCommand.deleteMany();
-  await prisma.telemetryEvent.deleteMany();
-  await prisma.vehicleSequence.deleteMany();
-  await prisma.activeVehicle.deleteMany();
-  await prisma.junction.deleteMany();
+  plc?.dispose();
+  if (prisma) {
+    await prisma.$disconnect();
+  }
+  fs.copyFileSync(TEMPLATE_DB_PATH, TEST_DB_PATH);
+  prisma = new PrismaClient({
+    datasources: { db: { url: TEST_DB_URL } },
+  });
 
   repo = new JunctionRepository(prisma);
   actors = new JunctionActorManager();
@@ -97,6 +102,9 @@ afterAll(async () => {
   await prisma?.$disconnect();
   if (fs.existsSync(TEST_DB_PATH)) {
     fs.unlinkSync(TEST_DB_PATH);
+  }
+  if (fs.existsSync(TEMPLATE_DB_PATH)) {
+    fs.unlinkSync(TEMPLATE_DB_PATH);
   }
 });
 
@@ -616,5 +624,158 @@ describe('Interlock REST API & end-to-end safety scenarios', () => {
     expect(recovered.junction.mode).toBe('AUTOMATIC');
     expect(recovered.junction.controllerStatus).toBe('ONLINE');
     expect(recovered.junction.desiredPhase).toBe('NS_GREEN');
+  });
+
+  it('21: delayed ACKs do not shorten physical 5s YELLOW or 2s ALL_RED clearance durations', async () => {
+    await request(app)
+      .post('/api/telemetry/events')
+      .send({
+        event_id: 'evt-dly-1',
+        junction_id: 'JUNCTION_A',
+        vehicle_id: 'emp-d1',
+        vehicle_type: 'EMPLOYEE_VEHICLE',
+        event_type: 'VEHICLE_ARRIVED',
+        direction: 'NORTH',
+        sequence_no: 1,
+        timestamp: nowIso(),
+      })
+      .expect(202);
+    await ackPending('JUNCTION_A');
+
+    // Trigger transition to EW_GREEN -> issues NS_YELLOW.
+    await request(app)
+      .post('/api/telemetry/events')
+      .send({
+        event_id: 'evt-dly-2',
+        junction_id: 'JUNCTION_A',
+        vehicle_id: 'trk-d2',
+        vehicle_type: 'TRUCK',
+        event_type: 'VEHICLE_ARRIVED',
+        direction: 'EAST',
+        sequence_no: 1,
+        timestamp: nowIso(),
+      })
+      .expect(202);
+
+    // PLC takes 1500ms to ACK NS_YELLOW (still within 3000ms timeout).
+    let detail = await service.getJunctionDetail('JUNCTION_A');
+    expect(detail.junction.transitionDeadlineAt).toBeNull();
+    advanceClock(1500);
+    await ackPending('JUNCTION_A');
+
+    // 4999ms after ACK (6499ms after dispatch): must still be in NS_YELLOW.
+    advanceClock(4999);
+    await service.tickAllJunctions();
+    detail = await service.getJunctionDetail('JUNCTION_A');
+    expect(detail.junction.desiredPhase).toBe('NS_YELLOW');
+
+    // Exactly 5000ms after ACK: transitions to ALL_RED; deadline waits for ALL_RED ACK.
+    advanceClock(1);
+    await service.tickAllJunctions();
+    detail = await service.getJunctionDetail('JUNCTION_A');
+    expect(detail.junction.desiredPhase).toBe('ALL_RED');
+    expect(detail.junction.transitionDeadlineAt).toBeNull();
+
+    // PLC takes 1000ms to ACK ALL_RED.
+    advanceClock(1000);
+    await ackPending('JUNCTION_A');
+
+    // 1999ms after ALL_RED ACK: must still be ALL_RED.
+    advanceClock(1999);
+    await service.tickAllJunctions();
+    detail = await service.getJunctionDetail('JUNCTION_A');
+    expect(detail.junction.desiredPhase).toBe('ALL_RED');
+
+    // Exactly 2000ms after ALL_RED ACK: issues EW_GREEN.
+    advanceClock(1);
+    await service.tickAllJunctions();
+    detail = await service.getJunctionDetail('JUNCTION_A');
+    expect(detail.junction.desiredPhase).toBe('EW_GREEN');
+  });
+
+  it('22: handles DELAYED_ACK within timeout (including default delay_ms) and rejects post-timeout DELAYED_ACK', async () => {
+    await request(app)
+      .post('/api/telemetry/events')
+      .send({
+        event_id: 'evt-dack-1',
+        junction_id: 'JUNCTION_A',
+        vehicle_id: 'trk-da1',
+        vehicle_type: 'TRUCK',
+        event_type: 'VEHICLE_ARRIVED',
+        direction: 'NORTH',
+        sequence_no: 1,
+        timestamp: nowIso(),
+      })
+      .expect(202);
+
+    let detail = await service.getJunctionDetail('JUNCTION_A');
+    const cmd1 = detail.junction.pendingCommandId as string;
+
+    // Schedule DELAYED_ACK within timeout (50ms) and wait for it to apply.
+    const schedRes = await request(app)
+      .post('/api/controller/ack')
+      .send({ command_id: cmd1, status: 'DELAYED_ACK', delay_ms: 50 })
+      .expect(200);
+    expect(schedRes.body.data.result).toBe('SCHEDULED_DELAYED_ACK');
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    detail = await service.getJunctionDetail('JUNCTION_A');
+    expect(detail.junction.actualPhase).toBe('NS_GREEN');
+    expect(detail.junction.pendingCommandId).toBeNull();
+
+    // Trigger another command and omit delay_ms -> defaults to 1000ms, but command times out first.
+    await request(app)
+      .post('/api/telemetry/events')
+      .send({
+        event_id: 'evt-dack-2',
+        junction_id: 'JUNCTION_A',
+        vehicle_id: 'amb-da2',
+        vehicle_type: 'EMERGENCY',
+        event_type: 'VEHICLE_ARRIVED',
+        direction: 'EAST',
+        sequence_no: 1,
+        timestamp: nowIso(),
+      })
+      .expect(202);
+
+    detail = await service.getJunctionDetail('JUNCTION_A');
+    const cmd2 = detail.junction.pendingCommandId as string;
+
+    const defaultDelayRes = await request(app)
+      .post('/api/controller/ack')
+      .send({ command_id: cmd2, status: 'DELAYED_ACK' })
+      .expect(200);
+    expect(defaultDelayRes.body.data.result).toBe('SCHEDULED_DELAYED_ACK');
+    expect(defaultDelayRes.body.data.reason).toContain('1000ms');
+
+    // Expire command before the 1000ms delayed ACK fires.
+    advanceClock(3000);
+    await service.tickAllJunctions();
+    detail = await service.getJunctionDetail('JUNCTION_A');
+    expect(detail.junction.mode).toBe('DEGRADED');
+
+    // Late ACK arriving after timeout must be ignored as stale.
+    const lateRes = await request(app)
+      .post('/api/controller/ack')
+      .send({ command_id: cmd2, status: 'ACK', acknowledged_phase: 'NS_YELLOW' })
+      .expect(200);
+    expect(lateRes.body.data.result).toBe('IGNORED_STALE');
+    expect(detail.junction.actualPhase).toBe('NS_GREEN');
+  });
+
+  it('23: enforces AuditLog immutability at the SQLite database layer via triggers', async () => {
+    const logs = await prisma.auditLog.findMany({ take: 1 });
+    const firstId = logs[0]?.id;
+    expect(firstId).toBeTruthy();
+
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "AuditLog" SET result = 'TAMPERED' WHERE id = '${firstId}'`,
+      ),
+    ).rejects.toThrow(/AuditLog is immutable/);
+
+    await expect(
+      prisma.$executeRawUnsafe(`DELETE FROM "AuditLog" WHERE id = '${firstId}'`),
+    ).rejects.toThrow(/AuditLog is immutable/);
   });
 });

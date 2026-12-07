@@ -280,22 +280,25 @@ export class InterlockService {
       );
     }
 
-    if (input.status === 'DELAYED_ACK' && input.delayMs && input.delayMs > 0) {
-      this.plc.scheduleDelayedResponse(
-        {
-          commandId: input.commandId,
-          status: 'ACK',
-          acknowledgedPhase: input.acknowledgedPhase ?? cmdRecord.targetPhase,
-          reason: input.reason,
-        },
-        input.delayMs,
-      );
-      const detail = await this.getJunctionDetail(cmdRecord.junctionId);
-      return {
-        result: 'SCHEDULED_DELAYED_ACK',
-        reason: `Scheduled ACK after ${input.delayMs}ms`,
-        detail,
-      };
+    if (input.status === 'DELAYED_ACK') {
+      const effectiveDelayMs = input.delayMs ?? 1000;
+      if (effectiveDelayMs > 0) {
+        this.plc.scheduleDelayedResponse(
+          {
+            commandId: input.commandId,
+            status: 'ACK',
+            acknowledgedPhase: input.acknowledgedPhase ?? cmdRecord.targetPhase,
+            reason: input.reason,
+          },
+          effectiveDelayMs,
+        );
+        const detail = await this.getJunctionDetail(cmdRecord.junctionId);
+        return {
+          result: 'SCHEDULED_DELAYED_ACK',
+          reason: `Scheduled ACK after ${effectiveDelayMs}ms`,
+          detail,
+        };
+      }
     }
 
     const outcome = await this.actors.enqueue(cmdRecord.junctionId, async () => {
@@ -386,10 +389,10 @@ export class InterlockService {
           pendingCommandId: null,
           controllerStatus: 'ONLINE',
           phaseStartedAt: now,
-          ...(evaluation.startRecoveryClearanceDeadline
+          ...(evaluation.clearanceDeadline
             ? {
                 transitionStartedAt: now,
-                transitionDeadlineAt: evaluation.startRecoveryClearanceDeadline,
+                transitionDeadlineAt: evaluation.clearanceDeadline,
               }
             : {}),
         },

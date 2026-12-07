@@ -78,14 +78,15 @@ export function planTransitionToGreen(
   if (isGreenPhase(state.actualPhase)) {
     const yellowPhase = greenToYellowPhase(state.actualPhase);
     assertValidPhaseTransition(state.actualPhase, yellowPhase);
+    // Clearance timer starts only after controller ACK confirms YELLOW.
     return {
       kind: 'ISSUE_COMMAND',
       nextDesiredPhase: yellowPhase,
       nextDesiredSignals: phaseToSignals(yellowPhase),
       nextTransitionStage: 'YELLOW',
       nextTransitionTargetPhase: targetPhase,
-      transitionStartedAt: now,
-      transitionDeadlineAt: new Date(now.getTime() + timing.yellowDurationMs),
+      transitionStartedAt: null,
+      transitionDeadlineAt: null,
     };
   }
 
@@ -111,8 +112,8 @@ export function planTransitionToGreen(
     nextDesiredSignals: phaseToSignals('ALL_RED'),
     nextTransitionStage: 'ALL_RED',
     nextTransitionTargetPhase: targetPhase,
-    transitionStartedAt: now,
-    transitionDeadlineAt: new Date(now.getTime() + timing.allRedDurationMs),
+    transitionStartedAt: null,
+    transitionDeadlineAt: null,
   };
 }
 
@@ -155,14 +156,15 @@ export function planDeadlineAdvance(
 
   if (state.transitionStage === 'YELLOW') {
     assertValidPhaseTransition(state.actualPhase, 'ALL_RED');
+    // ALL_RED clearance timer starts only after controller ACK confirms ALL_RED.
     return {
       kind: 'ISSUE_COMMAND',
       nextDesiredPhase: 'ALL_RED',
       nextDesiredSignals: phaseToSignals('ALL_RED'),
       nextTransitionStage: 'ALL_RED',
       nextTransitionTargetPhase: state.transitionTargetPhase,
-      transitionStartedAt: now,
-      transitionDeadlineAt: new Date(now.getTime() + timing.allRedDurationMs),
+      transitionStartedAt: null,
+      transitionDeadlineAt: null,
     };
   }
 
@@ -206,7 +208,7 @@ export type AckEvaluation =
       kind: 'APPLIED_ACK';
       actualPhase: SignalPhase;
       actualSignals: SignalMap;
-      startRecoveryClearanceDeadline: Date | null;
+      clearanceDeadline: Date | null;
     }
   | {
       kind: 'ENTER_DEGRADED';
@@ -263,15 +265,24 @@ export function evaluateControllerAck(
     };
   }
 
-  const startRecoveryClearanceDeadline =
-    state.transitionStage === 'RECOVERY_ALL_RED' && ackPhase === 'ALL_RED'
-      ? new Date(now.getTime() + timing.allRedDurationMs)
-      : null;
+  let clearanceDeadline: Date | null = null;
+  if (
+    state.transitionStage === 'YELLOW' &&
+    (ackPhase === 'NS_YELLOW' || ackPhase === 'EW_YELLOW')
+  ) {
+    clearanceDeadline = new Date(now.getTime() + timing.yellowDurationMs);
+  } else if (
+    (state.transitionStage === 'ALL_RED' ||
+      state.transitionStage === 'RECOVERY_ALL_RED') &&
+    ackPhase === 'ALL_RED'
+  ) {
+    clearanceDeadline = new Date(now.getTime() + timing.allRedDurationMs);
+  }
 
   return {
     kind: 'APPLIED_ACK',
     actualPhase: ackPhase,
     actualSignals: ackSignals,
-    startRecoveryClearanceDeadline,
+    clearanceDeadline,
   };
 }
